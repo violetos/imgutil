@@ -65,7 +65,7 @@ pub fn build(b: *std.Build) void {
     // --- Command Line Interface --- //
 
     const exe = b.addExecutable(.{
-        .name = "diskutil_cli",
+        .name = "imgutil_cli",
         .root_module = b.createModule(.{
             .root_source_file = b.path("cli/main.zig"),
             .target = target,
