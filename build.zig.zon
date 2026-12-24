@@ -1,0 +1,20 @@
+.{
+    .name = .diskutil,
+    .version = "0.0.0",
+    .fingerprint = 0xb3db2c92a432e128, // Changing this has security and trust implications.
+    .minimum_zig_version = "0.18.0-dev.1936+475c4cee8",
+    .dependencies = .{
+        .fatfs = .{
+            .url = "git+https://git.violetos.org/upstream/fatfs#ab992fcf2926b8a1ee3f0a8f9cefb6584174100d",
+            .hash = "N-V-__8AANDpQwATzvr-YnwgeXZCO7LB8Qm9efjVTG_Zlv7H",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "LICENSE",
+        "NOTICE.md",
+        "README.md",
+    },
+}
