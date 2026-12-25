@@ -96,7 +96,7 @@ pub fn write(self: *const Adapter, offset: usize, source: []const u8) Error!void
     if (!self.write_capable) return Error.WriteUncapable;
 
     try checkAccess(self, offset, source);
-    try checkLimits(source, self.read_limits);
+    try checkLimits(source, self.write_limits);
     return self.vtable.write(self.vtable.context, offset, source);
 }
 
