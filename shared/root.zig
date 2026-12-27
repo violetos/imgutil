@@ -14,4 +14,5 @@
 
 pub const Adapter = @import("Adapter.zig");
 pub const Device = @import("Device.zig");
+pub const File = @import("File.zig");
 pub const View = @import("View.zig");
