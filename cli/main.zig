@@ -113,6 +113,11 @@ pub fn wrapped(context: *const Context, args: *parser.Args) !void {
     const warn_param = try script.image.parameters.expect(context, .boolean, "warn", true);
     const force_param = try script.image.parameters.expect(context, .boolean, "force", false);
 
+    if (!std.math.isPowerOfTwo(length_param)) {
+        try context.log.print("error: parameter 'length' must be a power of two.\n", .{});
+        return DriverError.DontPrintHelp;
+    }
+
     if (create_param and size_param == 0) {
         try context.log.print("error: parameter 'create' cannot be used with 'size:0' which use the existing image size.\n", .{});
         return DriverError.DontPrintHelp;
@@ -163,6 +168,7 @@ pub fn wrapped(context: *const Context, args: *parser.Args) !void {
 
     var image = try shared.File.init(context.io, image_file);
     var adapter = try image.adapter();
+    adapter.offset_alignment = .fromByteUnits(@intCast(length_param));
     adapter.makeWritable();
 
     var view_list: std.ArrayList(shared.View) = .empty;
