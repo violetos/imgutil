@@ -2,7 +2,7 @@
     .name = .imgutil,
     .version = "0.0.0",
     .fingerprint = 0xe3180c2ee7a99061, // Changing this has security and trust implications.
-    .minimum_zig_version = "0.18.0-dev.1936+475c4cee8",
+    .minimum_zig_version = "0.18.0-dev.2032+ce820ab09",
     .dependencies = .{
         .fatfs = .{
             .url = "git+https://git.violetos.org/upstream/fatfs#ab992fcf2926b8a1ee3f0a8f9cefb6584174100d",

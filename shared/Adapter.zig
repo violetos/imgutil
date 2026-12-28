@@ -16,7 +16,7 @@ const build_options = @import("build_options");
 const shared = @import("shared");
 const std = @import("std");
 
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 
 const View = shared.View;
 

@@ -19,7 +19,7 @@ const std = @import("std");
 const shared = @import("shared");
 const cli = @import("cli");
 
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 
 // --- gpt/root.zig --- //
 
