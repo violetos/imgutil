@@ -84,6 +84,11 @@ pub fn build(b: *std.Build) void {
         }),
     });
 
+    gpt.addImport("cli", exe.root_module);
+    mbr.addImport("cli", exe.root_module);
+    fat.addImport("cli", exe.root_module);
+    sac.addImport("cli", exe.root_module);
+
     b.installArtifact(exe);
 
     // --- Run Step --- //

@@ -15,8 +15,9 @@
 const builtin = @import("builtin");
 const std = @import("std");
 const shared = @import("shared");
-const parser = @import("parser.zig");
 const build_options = @import("build_options");
+
+pub const parser = @import("parser.zig");
 
 const Io = std.Io;
 const View = shared.View;
@@ -66,8 +67,8 @@ pub fn main(init: std.process.Init) !void {
 
     wrapped(&context, &args) catch |err| {
         switch (err) {
-            parser.Error.Unexpected => print_help = true,
-            parser.Error.Malformed => {},
+            parser.Error.Unexpected, DriverError.PrintHelp => print_help = true,
+            parser.Error.Malformed, DriverError.DontPrintHelp => {},
             else => if (builtin.mode == .debug) {
                 return err;
             } else {
@@ -77,6 +78,31 @@ pub fn main(init: std.process.Init) !void {
         return;
     };
 }
+
+pub const DriverError = error{
+    PrintHelp,
+    DontPrintHelp,
+};
+
+const Driver = struct {
+    name: []const u8,
+    handler: *const fn (ctx: *const Context, view: View, stage: *parser.Stage) anyerror!?shared.View,
+
+    pub fn find(name: []const u8) ?Driver {
+        for (drivers) |driver| {
+            if (std.mem.eql(u8, driver.name, name)) return driver;
+        }
+        return null;
+    }
+};
+
+const drivers = [_]Driver{
+    .{ .name = "gpt", .handler = @import("gpt").handle },
+    .{ .name = "mbr", .handler = @import("mbr").handle },
+
+    .{ .name = "fat", .handler = @import("fat").handle },
+    .{ .name = "sac", .handler = @import("sac").handle },
+};
 
 pub fn wrapped(context: *const Context, args: *parser.Args) !void {
     var script = try parser.Script.parse(context, args);
@@ -90,7 +116,7 @@ pub fn wrapped(context: *const Context, args: *parser.Args) !void {
 
     if (create_param and size_param == 0) {
         try context.log.print("error: parameter 'create' cannot be used with 'size:0' which use the existing image size.\n", .{});
-        return parser.Error.Malformed;
+        return DriverError.DontPrintHelp;
     }
 
     const cwd = std.Io.Dir.cwd();
@@ -104,7 +130,7 @@ pub fn wrapped(context: *const Context, args: *parser.Args) !void {
     }) catch |err| switch (err) {
         std.Io.File.OpenError.PathAlreadyExists => {
             try context.log.print("error: file '{s}' already exists. Remove the parameter 'create:true' or add 'force:true'.\n", .{script.image.path});
-            return parser.Error.Malformed;
+            return DriverError.DontPrintHelp;
         },
         else => return err,
     } else cwd.openFile(context.io, script.image.path, .{
@@ -115,7 +141,7 @@ pub fn wrapped(context: *const Context, args: *parser.Args) !void {
     }) catch |err| switch (err) {
         std.Io.File.OpenError.FileNotFound => {
             try context.log.print("error: file '{s}' not found. To create the file, add the parameter 'create:true'.\n", .{script.image.path});
-            return parser.Error.Malformed;
+            return DriverError.DontPrintHelp;
         },
         else => return err,
     };
@@ -125,7 +151,7 @@ pub fn wrapped(context: *const Context, args: *parser.Args) !void {
     if (opened_size != size_param and size_param != 0) {
         if (!force_param and !create_param) {
             try context.log.print("error: parameter size ({} bytes) is different from the file length ({} bytes). Adjust it with 'size:<bytes>' or by omiting it, or force resize the image with 'force:true'.\n", .{ size_param, opened_size });
-            return parser.Error.Malformed;
+            return DriverError.DontPrintHelp;
         }
         try image_file.setLength(context.io, @intCast(size_param));
         opened_size = @intCast(size_param);
@@ -139,15 +165,34 @@ pub fn wrapped(context: *const Context, args: *parser.Args) !void {
     var image = try shared.File.init(context.io, image_file);
     var adapter = try image.adapter();
     adapter.makeWritable();
-    const view = adapter.view();
 
-    _ = view;
+    var view_list: std.ArrayList(View) = .empty;
+    defer view_list.deinit(context.gpa);
+    try view_list.append(context.gpa, adapter.view());
+
+    var view_index: usize = 0;
+
+    for (script.stages) |*stage| {
+        if (stage.backward_offset == std.math.maxInt(usize)) {
+            view_index = 0;
+        } else {
+            view_index, const overflow = @subWithOverflow(view_index, stage.backward_offset);
+            if (overflow == 1) {
+                try context.log.print("error: stage gone too up.\n", .{});
+                return DriverError.PrintHelp;
+            }
+        }
+
+        const driver = Driver.find(stage.driver) orelse {
+            try context.log.print("error: unknown driver '{s}'\n", .{stage.driver});
+            return DriverError.DontPrintHelp;
+        };
+
+        const current_view = view_list.items[view_index];
+
+        if (try driver.handler(context, current_view, stage)) |result_view| {
+            try view_list.append(context.gpa, result_view);
+            view_index += 1;
+        }
+    }
 }
-
-// pub fn handle(ctx: *Context, view: *View, invocation: *Invocation) !?*View {
-//     _ = ctx;
-//     _ = view;
-//     _ = invocation;
-
-//     return null;
-// }

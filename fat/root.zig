@@ -13,3 +13,15 @@
 // limitations under the License.
 
 const std = @import("std");
+const shared = @import("shared");
+const cli = @import("cli");
+
+// --- //
+
+pub fn handle(ctx: *const cli.Context, view: shared.View, stage: *cli.parser.Stage) anyerror!?shared.View {
+    _ = ctx;
+    _ = view;
+    _ = stage;
+
+    return null;
+}
