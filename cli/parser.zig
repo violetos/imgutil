@@ -265,7 +265,7 @@ fn offsetFromSep(arg: []const u8) ?usize {
 
     var offset: usize = 0;
     for (arg) |char| {
-        if (char == ';') {
+        if (char == '-') {
             offset += 1;
         } else if (offset == 1 and char == ':') {
             return std.math.maxInt(usize);

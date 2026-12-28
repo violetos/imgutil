@@ -94,10 +94,10 @@ pub fn writeProtectiveMbr(view: *const shared.View) !void {
 
 // --- //
 
-pub fn handle(ctx: *const cli.Context, view: shared.View, stage: *cli.parser.Stage) anyerror!?shared.View {
+pub fn handle(ctx: *const cli.Context, view: shared.View, commands: []cli.parser.Command) anyerror!?shared.View {
     _ = ctx;
     _ = view;
-    _ = stage;
+    _ = commands;
 
     return null;
 }

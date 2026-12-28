@@ -20,7 +20,6 @@ const build_options = @import("build_options");
 pub const parser = @import("parser.zig");
 
 const Io = std.Io;
-const View = shared.View;
 
 pub const Context = struct {
     gpa: std.mem.Allocator,
@@ -56,7 +55,7 @@ pub fn main(init: std.process.Init) !void {
             "\n" ++
             "    usage: <file> [<param>...] [<sep> <stage>]...\n" ++
             "\n" ++
-            "        <sep>     → :: | ; | ;; | ...    (chain, or go up N levels)\n" ++
+            "        <sep>     → :: | - | -- | ...    (chain, or go up N levels)\n" ++
             "        <stage>   → <driver> <command> [+ <command>]...\n" ++
             "        <command> → <name> [<param>...] [<arg>...]\n" ++
             "        <param>   → <key>:<value>\n" ++
@@ -86,7 +85,7 @@ pub const DriverError = error{
 
 const Driver = struct {
     name: []const u8,
-    handler: *const fn (ctx: *const Context, view: View, stage: *parser.Stage) anyerror!?shared.View,
+    handler: *const fn (ctx: *const Context, view: shared.View, commands: []parser.Command) anyerror!?shared.View,
 
     pub fn find(name: []const u8) ?Driver {
         for (drivers) |driver| {
@@ -166,7 +165,7 @@ pub fn wrapped(context: *const Context, args: *parser.Args) !void {
     var adapter = try image.adapter();
     adapter.makeWritable();
 
-    var view_list: std.ArrayList(View) = .empty;
+    var view_list: std.ArrayList(shared.View) = .empty;
     defer view_list.deinit(context.gpa);
     try view_list.append(context.gpa, adapter.view());
 
@@ -190,7 +189,7 @@ pub fn wrapped(context: *const Context, args: *parser.Args) !void {
 
         const current_view = view_list.items[view_index];
 
-        if (try driver.handler(context, current_view, stage)) |result_view| {
+        if (try driver.handler(context, current_view, stage.commands)) |result_view| {
             try view_list.append(context.gpa, result_view);
             view_index += 1;
         }
