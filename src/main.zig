@@ -99,7 +99,11 @@ const drivers = [_]Driver{
     .{ .name = "gpt", .handler = @import("gpt").handle },
     .{ .name = "mbr", .handler = @import("mbr").handle },
 
-    .{ .name = "fat", .handler = @import("fat").handle },
+    .{ .name = "fat12", .handler = @import("fat").handleFat12 },
+    .{ .name = "fat16", .handler = @import("fat").handleFat16 },
+    .{ .name = "fat32", .handler = @import("fat").handleFat32 },
+    .{ .name = "exfat", .handler = @import("fat").handleExFat },
+
     .{ .name = "sac", .handler = @import("sac").handle },
 };
 

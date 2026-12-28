@@ -14,6 +14,7 @@
 
 const std = @import("std");
 const zon = @import("build.zig.zon");
+const Translator = @import("translate_c").Translator;
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -38,28 +39,55 @@ pub fn build(b: *std.Build) void {
     shared.addImport("shared", shared);
 
     const gpt = b.addModule("gpt", .{
-        .root_source_file = b.path("gpt/root.zig"),
+        .root_source_file = b.path("drivers/gpt/root.zig"),
         .imports = &.{
             .{ .name = "shared", .module = shared },
         },
     });
 
     const mbr = b.addModule("mbr", .{
-        .root_source_file = b.path("mbr/root.zig"),
+        .root_source_file = b.path("drivers/mbr/root.zig"),
         .imports = &.{
             .{ .name = "shared", .module = shared },
         },
+    });
+
+    const fatfs_dep = b.dependency("fatfs", .{});
+    const fatfs_src = b.addWriteFiles();
+    _ = fatfs_src.addCopyFile(b.path("drivers/fat/ffconf.h"), "ffconf.h");
+    _ = fatfs_src.addCopyFile(b.path("drivers/fat/fatfs.h"), "fatfs.h");
+    _ = fatfs_src.addCopyFile(fatfs_dep.path("source/ff.c"), "ff.c");
+    _ = fatfs_src.addCopyFile(fatfs_dep.path("source/ff.h"), "ff.h");
+    _ = fatfs_src.addCopyFile(fatfs_dep.path("source/diskio.h"), "diskio.h");
+    _ = fatfs_src.addCopyFile(fatfs_dep.path("source/ffunicode.c"), "ffunicode.c");
+
+    const fatfs_dir = fatfs_src.getDirectory();
+
+    const translate_c = b.dependency("translate_c", .{});
+    const t: Translator = .init(b, translate_c, .{
+        .c_source_file = fatfs_dir.path(b, "fatfs.h"),
+        .target = target,
+        .optimize = optimize,
     });
 
     const fat = b.addModule("fat", .{
-        .root_source_file = b.path("fat/root.zig"),
+        .root_source_file = b.path("drivers/fat/root.zig"),
         .imports = &.{
+            .{ .name = "c", .module = t.mod },
             .{ .name = "shared", .module = shared },
         },
     });
 
+    fat.addCSourceFiles(.{
+        .root = fatfs_dir,
+        .files = &.{ "ff.c", "ffunicode.c" },
+        .flags = &.{},
+    });
+
+    fat.addIncludePath(fatfs_dir);
+
     const sac = b.addModule("sac", .{
-        .root_source_file = b.path("sac/root.zig"),
+        .root_source_file = b.path("drivers/sac/root.zig"),
         .imports = &.{
             .{ .name = "shared", .module = shared },
         },
@@ -70,7 +98,7 @@ pub fn build(b: *std.Build) void {
     const exe = b.addExecutable(.{
         .name = "imgutil_cli",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("cli/main.zig"),
+            .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
             .imports = &.{

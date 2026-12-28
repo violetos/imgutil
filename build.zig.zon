@@ -8,6 +8,10 @@
             .url = "git+https://git.violetos.org/upstream/fatfs#ab992fcf2926b8a1ee3f0a8f9cefb6584174100d",
             .hash = "N-V-__8AANDpQwATzvr-YnwgeXZCO7LB8Qm9efjVTG_Zlv7H",
         },
+        .translate_c = .{
+            .url = "git+https://git.violetos.org/flavoured/translate-c.git#d3adf3445b31ca0c5c80cd591605af8aa8183e44",
+            .hash = "translate_c-3.0.0-dev.5-Q_BUWrBrBwCkYWCDlAMeg9h8ygVs7WsoKi9k0LlA6YpR",
+        },
     },
     .paths = .{
         "build.zig",
