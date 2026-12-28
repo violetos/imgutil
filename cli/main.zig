@@ -56,7 +56,7 @@ pub fn main(init: std.process.Init) !void {
             "\n" ++
             "    usage: <file> [<param>...] [<sep> <stage>]...\n" ++
             "\n" ++
-            "        <sep>     → :: | = | == | ...    (chain, or go up N levels)\n" ++
+            "        <sep>     → :: | ; | ;; | ...    (chain, or go up N levels)\n" ++
             "        <stage>   → <driver> <command> [+ <command>]...\n" ++
             "        <command> → <name> [<param>...] [<arg>...]\n" ++
             "        <param>   → <key>:<value>\n" ++
