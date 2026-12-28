@@ -35,7 +35,7 @@ Commands are evaluated left to right as a stack of views over the image file:
 
 - `::` descends into the view returned by the previous stage (for example, from disk to partition).
 - `+` chains multiple commands within the same stage.
-- `=` ascends back to the parent view.
+- `-` ascends back to the parent view.
 
 Safety checks are explicit by default:
 
