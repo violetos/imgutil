@@ -407,4 +407,3 @@ pub const Image = struct {
         }
     }
 };
-

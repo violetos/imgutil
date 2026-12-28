@@ -297,7 +297,7 @@ fn validateTable(ctx: *const cli.Context, mbr: *const MasterBootRecord, disk_tot
         if (!entry.isValidBootIndicator()) {
             try ctx.log.print(
                 "mbr: partition slot {d} has invalid boot indicator (0x{x:0>2}).\n",
-                .{ i, @intFromEnum(entry.boot_indicator) },
+                .{ i, @backingInt(entry.boot_indicator) },
             );
             return cli.DriverError.DontPrintHelp;
         }

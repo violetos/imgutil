@@ -457,9 +457,9 @@ fn copyHostFileToFat(
     try ensureParentDirs(ctx, kind, guest_path);
 
     const mode: c.BYTE = if (force)
-            c.FA_WRITE | c.FA_CREATE_ALWAYS
-        else
-            c.FA_WRITE | c.FA_CREATE_NEW;
+        c.FA_WRITE | c.FA_CREATE_ALWAYS
+    else
+        c.FA_WRITE | c.FA_CREATE_NEW;
 
     clearLastIoError();
     const open_res = c.f_open(dst_file, guest_path.ptr, mode);
