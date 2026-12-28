@@ -13,6 +13,7 @@
 // limitations under the License.
 
 const std = @import("std");
+const zon = @import("build.zig.zon");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -20,15 +21,17 @@ pub fn build(b: *std.Build) void {
 
     // --- Modules --- //
 
-    const allow_write = b.option(bool, "allow_write", "If disabled any write attempt will result in unreachable.") orelse false;
+    const allow_write = b.option(bool, "allow_write", "If disabled any write attempt will result in unreachable.") orelse true;
 
     const build_options = b.addOptions();
     build_options.addOption(bool, "allow_write", allow_write);
+    build_options.addOption([]const u8, "version", zon.version);
+    const build_options_mod = build_options.createModule();
 
     const shared = b.addModule("shared", .{
         .root_source_file = b.path("shared/root.zig"),
         .imports = &.{
-            .{ .name = "build_options", .module = build_options.createModule() },
+            .{ .name = "build_options", .module = build_options_mod },
         },
     });
 
@@ -72,6 +75,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .imports = &.{
                 .{ .name = "shared", .module = shared },
+                .{ .name = "build_options", .module = build_options_mod },
                 .{ .name = "gpt", .module = gpt },
                 .{ .name = "mbr", .module = mbr },
                 .{ .name = "fat", .module = fat },
