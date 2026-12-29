@@ -135,10 +135,9 @@ pub const KiB: u64 = 1024;
 pub const MiB: u64 = 1024 * KiB;
 pub const GiB: u64 = 1024 * MiB;
 
-/// Standard GUID for a Microsoft Basic Data partition (FAT32 / exFAT).
 pub const GPT_BASIC_DATA_GUID = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7";
 
-pub const MbrFormatType = enum { legacy, protective };
+pub const FatType = enum { fat12, fat16, fat32, exfat };
 
 pub const MbrPartitionType = union(enum) {
     esp,
@@ -154,96 +153,186 @@ pub const MbrPartitionType = union(enum) {
     swap,
     extended,
     extendedlba,
-    protective, // valid for mbrOpen only
     custom: u8,
 };
 
 pub const GptPartitionType = union(enum) {
     esp,
+    basic_data,
     custom: []const u8,
-};
-
-pub const FatType = enum {
-    fat12,
-    fat16,
-    fat32,
-    exfat,
-
-    fn toDriver(self: FatType) Image.Driver {
-        return switch (self) {
-            .fat12 => .fat12,
-            .fat16 => .fat16,
-            .fat32 => .fat32,
-            .exfat => .exfat,
-        };
-    }
 };
 
 pub const Image = struct {
     b: *std.Build,
-    run: *std.Build.Step.Run,
-    output: std.Build.LazyPath,
-    current_driver: ?Driver = null,
-    pending_sep: Separator = .descend,
-
-    const Driver = enum { mbr, gpt, fat12, fat16, fat32, exfat };
-    const Separator = enum { descend, ascend };
+    dep: *std.Build.Dependency,
+    options: Options,
+    scheme: ?Scheme = null,
 
     pub const Options = struct {
-        /// Output filename inside the build cache (e.g. "violet.img").
         name: []const u8,
-        /// Total image size in bytes (e.g. `66 * imgutil.MiB`).
-        size: u64,
-        /// Logical block size in bytes (e.g. 512 or 4096). Uses imgutil's default if null.
+        /// `null` auto-computes the minimal aligned image size when every partition has an explicit size.
+        size: ?u64 = null,
         length: ?u64 = null,
-        /// Set to false to bypass non-fatal checks such as alignment warnings.
         warn: bool = true,
     };
 
-    pub const MbrFormatOptions = struct {
-        type: MbrFormatType = .legacy,
+    const Scheme = union(enum) {
+        gpt: *Gpt,
+        mbr: *Mbr,
+    };
+
+    pub fn init(b: *std.Build, dep: *std.Build.Dependency, options: Options) *Image {
+        const self = b.allocator.create(Image) catch @panic("OOM");
+        self.* = .{ .b = b, .dep = dep, .options = options };
+        return self;
+    }
+
+    /// Configures a protective MBR + GPT table in one step.
+    pub fn gpt(self: *Image, options: Gpt.Options) *Gpt {
+        if (self.scheme != null) @panic("imgutil: partition scheme already configured.");
+        const table = self.b.allocator.create(Gpt) catch @panic("OOM");
+        table.* = .{ .b = self.b, .options = options };
+        self.scheme = .{ .gpt = table };
+        return table;
+    }
+
+    /// Configures a legacy MBR table.
+    pub fn mbr(self: *Image, options: Mbr.Options) *Mbr {
+        if (self.scheme != null) @panic("imgutil: partition scheme already configured.");
+        const table = self.b.allocator.create(Mbr) catch @panic("OOM");
+        table.* = .{ .b = self.b, .options = options };
+        self.scheme = .{ .mbr = table };
+        return table;
+    }
+
+    /// Emits the CLI pipeline and returns the generated image as a LazyPath.
+    pub fn finish(self: *const Image) std.Build.LazyPath {
+        const b = self.b;
+        const block_size: u64 = self.options.length orelse 512;
+        const min_size: ?u64 = if (self.scheme) |s| switch (s) {
+            .gpt => |g| computeGptSize(g, block_size),
+            .mbr => |m| computeMbrSize(m, block_size),
+        } else null;
+
+        const total_size: u64 = self.options.size orelse
+            (min_size orelse @panic("imgutil: specify 'size' when using size = null on a partition or no scheme."));
+
+        if (self.options.size != null and min_size != null and total_size < min_size.?) {
+            @panic(b.fmt("imgutil: image '{s}' ({d} B) is smaller than required layout ({d} B).", .{
+                self.options.name,
+                total_size,
+                min_size.?,
+            }));
+        }
+
+        const run = b.addRunArtifact(self.dep.artifact("imgutil_cli"));
+        const output = run.addOutputFileArg(self.options.name);
+
+        run.addArg(b.fmt("size:{d}", .{total_size}));
+        if (self.options.length) |len| run.addArg(b.fmt("length:{d}", .{len}));
+        run.addArgs(&.{ "create:true", "force:true" });
+        if (!self.options.warn) run.addArg("warn:false");
+
+        if (self.scheme) |scheme| switch (scheme) {
+            .gpt => |g| emitGpt(b, run, g),
+            .mbr => |m| emitMbr(b, run, m),
+        };
+
+        return output;
+    }
+};
+
+pub const Gpt = struct {
+    b: *std.Build,
+    options: Options,
+    partitions: std.ArrayList(*Partition) = .empty,
+
+    pub const Options = struct {
         disksig: ?u32 = null,
-    };
-
-    pub const MbrCreateOptions = struct {
-        type: MbrPartitionType,
-        /// Size in bytes (`0` allocates the largest contiguous free region).
-        size: u64 = 0,
-        /// Alignment in bytes (`0` aligns to the logical block size).
-        alignment: ?u64 = null,
-        bootable: bool = false,
-        index: ?u2 = null,
-    };
-
-    pub const MbrOpenOptions = struct {
-        index: ?u2 = null,
-        type: ?MbrPartitionType = null,
-        bootable: ?bool = null,
-    };
-
-    pub const GptFormatOptions = struct {
         entries: ?u32 = null,
         diskguid: ?[]const u8 = null,
     };
 
-    pub const GptCreateOptions = struct {
+    pub const PartitionOptions = struct {
         name: []const u8,
         type: GptPartitionType = .esp,
-        /// Size in bytes (`0` allocates the largest contiguous free region).
-        size: u64 = 0,
-        /// Alignment in bytes (`0` aligns to the logical block size).
+        /// `null` allocates the largest contiguous free region (`size:0` in the CLI).
+        size: ?u64 = null,
         alignment: ?u64 = null,
         attributes: ?u64 = null,
         partguid: ?[]const u8 = null,
     };
 
-    pub const GptOpenOptions = struct {
-        name: ?[]const u8 = null,
-        index: ?u32 = null,
-        type: ?GptPartitionType = null,
+    pub fn create(self: *Gpt, options: PartitionOptions) *Partition {
+        if (options.size) |s| {
+            if (s == 0) @panic("imgutil: use size = null instead of 0 for max partition size.");
+        }
+        const part = self.b.allocator.create(Partition) catch @panic("OOM");
+        part.* = .{ .b = self.b, .meta = .{ .gpt = options } };
+        self.partitions.append(self.b.allocator, part) catch @panic("OOM");
+        return part;
+    }
+};
+
+pub const Mbr = struct {
+    b: *std.Build,
+    options: Options,
+    partitions: std.ArrayList(*Partition) = .empty,
+
+    pub const Options = struct {
+        disksig: ?u32 = null,
     };
 
-    pub const FatFormatOptions = struct {
+    pub const PartitionOptions = struct {
+        type: MbrPartitionType,
+        /// `null` allocates the largest contiguous free region (`size:0` in the CLI).
+        size: ?u64 = null,
+        alignment: ?u64 = null,
+        bootable: bool = false,
+        index: ?u2 = null,
+    };
+
+    pub fn create(self: *Mbr, options: PartitionOptions) *Partition {
+        if (self.partitions.items.len >= 4) @panic("imgutil: legacy MBR supports at most 4 primary partitions.");
+        if (options.size) |s| {
+            if (s == 0) @panic("imgutil: use size = null instead of 0 for max partition size.");
+        }
+        if (options.bootable) {
+            for (self.partitions.items) |existing| {
+                if (existing.meta.mbr.bootable) @panic("imgutil: only one MBR partition can be bootable.");
+            }
+        }
+        const part = self.b.allocator.create(Partition) catch @panic("OOM");
+        part.* = .{ .b = self.b, .meta = .{ .mbr = options } };
+        self.partitions.append(self.b.allocator, part) catch @panic("OOM");
+        return part;
+    }
+};
+
+pub const Partition = struct {
+    b: *std.Build,
+    meta: union(enum) {
+        gpt: Gpt.PartitionOptions,
+        mbr: Mbr.PartitionOptions,
+    },
+    fs: ?*Fat = null,
+
+    pub fn fat(self: *Partition, kind: FatType, options: Fat.Options) *Fat {
+        if (self.fs != null) @panic("imgutil: partition already has a filesystem configured.");
+        const vol = self.b.allocator.create(Fat) catch @panic("OOM");
+        vol.* = .{ .b = self.b, .kind = kind, .options = options };
+        self.fs = vol;
+        return vol;
+    }
+};
+
+pub const Fat = struct {
+    b: *std.Build,
+    kind: FatType,
+    options: Options,
+    ops: std.ArrayList(Op) = .empty,
+
+    pub const Options = struct {
         label: ?[]const u8 = null,
         cluster: ?u64 = null,
         alignment: ?u64 = null,
@@ -263,147 +352,133 @@ pub const Image = struct {
         warn: bool = true,
     };
 
-    pub fn init(b: *std.Build, dep: *std.Build.Dependency, options: Options) *Image {
-        const self = b.allocator.create(Image) catch @panic("OOM");
-        const run = b.addRunArtifact(dep.artifact("imgutil_cli"));
-        const output = run.addOutputFileArg(options.name);
+    const Op = union(enum) {
+        file: struct { src: std.Build.LazyPath, options: PutFileOptions },
+        dir: struct { src: std.Build.LazyPath, options: PutDirOptions },
+    };
 
-        run.addArg(b.fmt("size:{d}", .{options.size}));
-        if (options.length) |len| run.addArg(b.fmt("length:{d}", .{len}));
-        // create:true + force:true keeps cached rebuilds idempotent when inputs change.
-        run.addArgs(&.{ "create:true", "force:true" });
-        if (!options.warn) run.addArg("warn:false");
-
-        self.* = .{
-            .b = b,
-            .run = run,
-            .output = output,
-        };
-        return self;
+    pub fn putFile(self: *Fat, src: std.Build.LazyPath, options: PutFileOptions) void {
+        self.ops.append(self.b.allocator, .{ .file = .{ .src = src, .options = options } }) catch @panic("OOM");
     }
 
-    /// Emits `=` before the next command to ascend back to the parent view.
-    pub fn ascend(self: *Image) void {
-        self.pending_sep = .ascend;
-        self.current_driver = null;
-    }
-
-    // --- MBR --- //
-
-    pub fn mbrFormat(self: *Image, options: MbrFormatOptions) void {
-        self.beginCommand(.mbr, "format");
-        self.run.addArg(self.b.fmt("type:{s}", .{@tagName(options.type)}));
-        if (options.disksig) |sig| self.run.addArg(self.b.fmt("disksig:0x{x}", .{sig}));
-    }
-
-    pub fn mbrCreate(self: *Image, options: MbrCreateOptions) void {
-        self.beginCommand(.mbr, "create");
-        self.addMbrType(options.type);
-        if (options.size != 0) self.run.addArg(self.b.fmt("size:{d}", .{options.size}));
-        if (options.alignment) |a| self.run.addArg(self.b.fmt("align:{d}", .{a}));
-        if (options.bootable) self.run.addArg("bootable:true");
-        if (options.index) |idx| self.run.addArg(self.b.fmt("index:{d}", .{idx}));
-    }
-
-    pub fn mbrOpen(self: *Image, options: MbrOpenOptions) void {
-        self.beginCommand(.mbr, "open");
-        if (options.index) |idx| self.run.addArg(self.b.fmt("index:{d}", .{idx}));
-        if (options.type) |t| self.addMbrType(t);
-        if (options.bootable) |val| self.run.addArg(if (val) "bootable:true" else "bootable:false");
-    }
-
-    // --- GPT --- //
-
-    pub fn gptFormat(self: *Image, options: GptFormatOptions) void {
-        self.beginCommand(.gpt, "format");
-        if (options.entries) |n| self.run.addArg(self.b.fmt("entries:{d}", .{n}));
-        if (options.diskguid) |guid| self.run.addArg(self.b.fmt("diskguid:{s}", .{guid}));
-    }
-
-    pub fn gptCreate(self: *Image, options: GptCreateOptions) void {
-        self.beginCommand(.gpt, "create");
-        self.run.addArg(self.b.fmt("name:{s}", .{options.name}));
-        self.addGptType(options.type);
-        if (options.size != 0) self.run.addArg(self.b.fmt("size:{d}", .{options.size}));
-        if (options.alignment) |a| self.run.addArg(self.b.fmt("align:{d}", .{a}));
-        if (options.attributes) |attr| self.run.addArg(self.b.fmt("attributes:{d}", .{attr}));
-        if (options.partguid) |guid| self.run.addArg(self.b.fmt("partguid:{s}", .{guid}));
-    }
-
-    pub fn gptOpen(self: *Image, options: GptOpenOptions) void {
-        self.beginCommand(.gpt, "open");
-        if (options.name) |name| self.run.addArg(self.b.fmt("name:{s}", .{name}));
-        if (options.index) |idx| self.run.addArg(self.b.fmt("index:{d}", .{idx}));
-        if (options.type) |t| self.addGptType(t);
-    }
-
-    // --- FAT / exFAT --- //
-
-    pub fn fatFormat(self: *Image, fs: FatType, options: FatFormatOptions) void {
-        self.beginCommand(fs.toDriver(), "format");
-        if (options.label) |lbl| self.run.addArg(self.b.fmt("label:{s}", .{lbl}));
-        if (options.cluster) |c| self.run.addArg(self.b.fmt("cluster:{d}", .{c}));
-        if (options.alignment) |a| self.run.addArg(self.b.fmt("align:{d}", .{a}));
-        if (options.nfat) |n| self.run.addArg(self.b.fmt("nfat:{d}", .{n}));
-        if (options.nroot) |n| self.run.addArg(self.b.fmt("nroot:{d}", .{n}));
-    }
-
-    pub fn fatOpen(self: *Image, fs: FatType) void {
-        self.beginCommand(fs.toDriver(), "open");
-    }
-
-    pub fn fatPutFile(self: *Image, fs: FatType, src: std.Build.LazyPath, options: PutFileOptions) void {
-        self.beginCommand(fs.toDriver(), "putfile");
-        if (options.force) self.run.addArg("force:true");
-        self.run.addFileArg(src);
-        if (options.dst) |dst| self.run.addArg(dst);
-    }
-
-    pub fn fatPutDir(self: *Image, fs: FatType, src: std.Build.LazyPath, options: PutDirOptions) void {
-        self.beginCommand(fs.toDriver(), "putdir");
-        if (options.force) self.run.addArg("force:true");
-        if (options.skip_junk) self.run.addArg("skipjunk:true");
-        if (!options.warn) self.run.addArg("warn:false");
-        self.run.addDirectoryArg(src);
-        if (options.dst) |dst| self.run.addArg(dst);
-    }
-
-    // --- Helpers --- //
-
-    fn beginCommand(self: *Image, driver: Driver, cmd: []const u8) void {
-        if (self.current_driver == driver and self.pending_sep == .descend) {
-            self.run.addArg("+");
-        } else {
-            self.run.addArg(switch (self.pending_sep) {
-                .descend => "::",
-                .ascend => "=",
-            });
-            self.run.addArg(@tagName(driver));
-            self.current_driver = driver;
-            self.pending_sep = .descend;
-        }
-        self.run.addArg(cmd);
-    }
-
-    fn addMbrType(self: *Image, part_type: MbrPartitionType) void {
-        switch (part_type) {
-            .custom => |id| {
-                self.run.addArg("type:custom");
-                self.run.addArg(self.b.fmt("id:0x{x:0>2}", .{id}));
-            },
-            inline else => |_, tag| {
-                self.run.addArg("type:" ++ @tagName(tag));
-            },
-        }
-    }
-
-    fn addGptType(self: *Image, part_type: GptPartitionType) void {
-        switch (part_type) {
-            .esp => self.run.addArg("type:esp"),
-            .custom => |guid| {
-                self.run.addArg("type:custom");
-                self.run.addArg(self.b.fmt("guid:{s}", .{guid}));
-            },
-        }
+    pub fn putDir(self: *Fat, src: std.Build.LazyPath, options: PutDirOptions) void {
+        self.ops.append(self.b.allocator, .{ .dir = .{ .src = src, .options = options } }) catch @panic("OOM");
     }
 };
+
+fn computeGptSize(gpt: *const Gpt, block_size: u64) ?u64 {
+    const entries: u64 = gpt.options.entries orelse 128;
+    const entries_lbas = std.math.divCeil(u64, entries * 128, block_size) catch unreachable;
+    const header_and_entries = (1 + entries_lbas) * block_size;
+    var cursor = block_size + header_and_entries;
+    var max_align: u64 = block_size;
+
+    for (gpt.partitions.items) |part| {
+        const part_size = part.meta.gpt.size orelse return null;
+        const raw_align = part.meta.gpt.alignment orelse (1 * MiB);
+        const eff_align = if (raw_align == 0) block_size else raw_align;
+        max_align = @max(max_align, eff_align);
+        cursor = std.mem.alignForward(u64, cursor, eff_align) + part_size;
+    }
+
+    if (gpt.partitions.items.len == 0) cursor += block_size;
+    return std.mem.alignForward(u64, cursor + header_and_entries, max_align);
+}
+
+fn computeMbrSize(mbr: *const Mbr, block_size: u64) ?u64 {
+    var cursor = block_size;
+    for (mbr.partitions.items) |part| {
+        const part_size = part.meta.mbr.size orelse return null;
+        const raw_align = part.meta.mbr.alignment orelse (1 * MiB);
+        const eff_align = if (raw_align == 0) block_size else raw_align;
+        cursor = std.mem.alignForward(u64, cursor, eff_align) + part_size;
+    }
+    if (mbr.partitions.items.len == 0) cursor += block_size;
+    return cursor;
+}
+
+fn emitGpt(b: *std.Build, run: *std.Build.Step.Run, gpt: *const Gpt) void {
+    run.addArgs(&.{ "::", "mbr", "format", "type:protective" });
+    if (gpt.options.disksig) |sig| run.addArg(b.fmt("disksig:0x{x}", .{sig}));
+
+    run.addArgs(&.{ "::", "gpt", "format" });
+    if (gpt.options.entries) |n| run.addArg(b.fmt("entries:{d}", .{n}));
+    if (gpt.options.diskguid) |g| run.addArg(b.fmt("diskguid:{s}", .{g}));
+
+    for (gpt.partitions.items, 0..) |part, i| {
+        const opts = part.meta.gpt;
+        if (i == 0) {
+            run.addArgs(&.{ "+", "create" });
+        } else {
+            run.addArgs(&.{ "-", "gpt", "create" });
+        }
+        run.addArg(b.fmt("name:{s}", .{opts.name}));
+        switch (opts.type) {
+            .esp => run.addArg("type:esp"),
+            .basic_data => run.addArgs(&.{ "type:custom", "guid:" ++ GPT_BASIC_DATA_GUID }),
+            .custom => |g| {
+                run.addArg("type:custom");
+                run.addArg(b.fmt("guid:{s}", .{g}));
+            },
+        }
+        if (opts.size) |s| run.addArg(b.fmt("size:{d}", .{s}));
+        if (opts.alignment) |a| run.addArg(b.fmt("align:{d}", .{a}));
+        if (opts.attributes) |attr| run.addArg(b.fmt("attributes:{d}", .{attr}));
+        if (opts.partguid) |g| run.addArg(b.fmt("partguid:{s}", .{g}));
+
+        if (part.fs) |fs| emitFat(b, run, fs);
+    }
+}
+
+fn emitMbr(b: *std.Build, run: *std.Build.Step.Run, mbr: *const Mbr) void {
+    run.addArgs(&.{ "::", "mbr", "format", "type:legacy" });
+    if (mbr.options.disksig) |sig| run.addArg(b.fmt("disksig:0x{x}", .{sig}));
+
+    for (mbr.partitions.items, 0..) |part, i| {
+        const opts = part.meta.mbr;
+        if (i == 0) {
+            run.addArgs(&.{ "+", "create" });
+        } else {
+            run.addArgs(&.{ "-", "mbr", "create" });
+        }
+        switch (opts.type) {
+            .custom => |id| {
+                run.addArg("type:custom");
+                run.addArg(b.fmt("id:0x{x:0>2}", .{id}));
+            },
+            inline else => |_, tag| run.addArg("type:" ++ @tagName(tag)),
+        }
+        if (opts.size) |s| run.addArg(b.fmt("size:{d}", .{s}));
+        if (opts.alignment) |a| run.addArg(b.fmt("align:{d}", .{a}));
+        if (opts.bootable) run.addArg("bootable:true");
+        if (opts.index) |idx| run.addArg(b.fmt("index:{d}", .{idx}));
+
+        if (part.fs) |fs| emitFat(b, run, fs);
+    }
+}
+
+fn emitFat(b: *std.Build, run: *std.Build.Step.Run, fs: *const Fat) void {
+    run.addArgs(&.{ "::", @tagName(fs.kind), "format" });
+    if (fs.options.label) |lbl| run.addArg(b.fmt("label:{s}", .{lbl}));
+    if (fs.options.cluster) |c| run.addArg(b.fmt("cluster:{d}", .{c}));
+    if (fs.options.alignment) |a| run.addArg(b.fmt("align:{d}", .{a}));
+    if (fs.options.nfat) |n| run.addArg(b.fmt("nfat:{d}", .{n}));
+    if (fs.options.nroot) |n| run.addArg(b.fmt("nroot:{d}", .{n}));
+
+    for (fs.ops.items) |op| switch (op) {
+        .file => |f| {
+            run.addArgs(&.{ "+", "putfile" });
+            if (f.options.force) run.addArg("force:true");
+            run.addFileArg(f.src);
+            if (f.options.dst) |dst| run.addArg(dst);
+        },
+        .dir => |d| {
+            run.addArgs(&.{ "+", "putdir" });
+            if (d.options.force) run.addArg("force:true");
+            if (d.options.skip_junk) run.addArg("skipjunk:true");
+            if (!d.options.warn) run.addArg("warn:false");
+            run.addDirectoryArg(d.src);
+            if (d.options.dst) |dst| run.addArg(dst);
+        },
+    };
+}

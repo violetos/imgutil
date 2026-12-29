@@ -53,13 +53,38 @@ pub fn main(init: std.process.Init) !void {
         context.log.print("\n" ++
             "imgutil v{s}\n" ++
             "\n" ++
-            "    usage: <file> [<param>...] [<sep> <stage>]...\n" ++
+            "usage:\n" ++
+            "    imgutil <file> [<param>...] [<sep> <stage>]...\n" ++
             "\n" ++
-            "        <sep>     → :: | - | -- | ...    (chain, or go up N levels)\n" ++
-            "        <stage>   → <driver> <command> [+ <command>]...\n" ++
-            "        <command> → <name> [<param>...] [<arg>...]\n" ++
-            "        <param>   → <key>:<value>\n" ++
-            "", .{build_options.version}) catch {};
+            "syntax:\n" ++
+            "    <sep>       ::              run next driver on current view\n" ++
+            "                -, --, ...      pop 1, 2, ... views (reopen to revisit)\n" ++
+            "    <stage>     <driver> <command> [+ <command>]...\n" ++
+            "    <command>   <name> [<param>...] [<arg>...]\n" ++
+            "    <param>     <key>:<value>   (sizes accept suffixes like mib, mb)\n" ++
+            "\n" ++
+            "image params:\n" ++
+            "    create:bool     create image if missing (default: false; needs size != 0)\n" ++
+            "    size:bytes      image size (default: 0 = keep existing length)\n" ++
+            "    length:bytes    logical block size, power of 2 (default: 512)\n" ++
+            "    force:bool      allow overwrite or resize (default: false)\n" ++
+            "    warn:bool       show non-fatal warnings (default: true)\n" ++
+            "\n" ++
+            "drivers:\n" ++
+            "    mbr             format, create, open   (legacy/protective; size:0 = max)\n" ++
+            "    gpt             format, create, open   (CRC32 backup; size:0 = max)\n" ++
+            "    fat12, fat16    format, open, putfile, putdir\n" ++
+            "    fat32, exfat    format, open, putfile, putdir\n" ++
+            "\n" ++
+            "example:\n" ++
+            "    imgutil disk.img size:82mib create:true \\\n" ++
+            "      :: mbr format type:protective \\\n" ++
+            "      :: gpt format + create name:ESP type:esp size:64mib \\\n" ++
+            "      :: fat32 format label:ESP + putdir skipjunk:true sysroot / \\\n" ++
+            "      - gpt create name:DATA size:16mib \\\n" ++
+            "        type:custom guid:EBD0A0A2-B9E5-4433-87C0-68B6B72699C7 \\\n" ++
+            "      :: exfat format label:DATA + putfile README.md /README.md\n" ++
+            "\n", .{build_options.version}) catch {};
 
         context.log.flush() catch {};
     };
@@ -191,6 +216,7 @@ pub fn wrapped(context: *const Context, args: *parser.Args) !void {
                 return DriverError.PrintHelp;
             }
         }
+        view_list.shrinkRetainingCapacity(view_index + 1);
 
         const driver = Driver.find(stage.driver) orelse {
             try context.log.print("error: unknown driver '{s}'\n", .{stage.driver});
